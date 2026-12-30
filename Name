@@ -1,0 +1,94 @@
+
+$base = "https://test-ips-app3:8443/ClientApp/apiHelp/apiDoc/"
+$desktop = [Environment]::GetFolderPath("Desktop")
+$stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$folder = Join-Path $desktop "IPS10_Doc_$stamp"
+
+New-Item -ItemType Directory -Path $folder -Force | Out-Null
+
+$queue = [System.Collections.Generic.Queue[string]]::new()
+$seen = [System.Collections.Generic.HashSet[string]]::new()
+
+@(
+    "index.html",
+    "toc.html",
+    "api/Intermech.html",
+    "api/toc.html",
+    "docs/index.html",
+    "docs/toc.html",
+    "samples/About.html",
+    "samples/toc.html"
+) | ForEach-Object {
+    $queue.Enqueue($base + $_)
+}
+
+$count = 0
+
+while ($queue.Count -gt 0) {
+    $url = $queue.Dequeue()
+
+    if (-not $seen.Add($url)) { continue }
+
+    try {
+        $relative = $url.Substring($base.Length)
+        $file = Join-Path $folder $relative
+
+        New-Item -ItemType Directory `
+            -Path (Split-Path $file) -Force | Out-Null
+
+        Invoke-WebRequest -Uri $url `
+            -UseBasicParsing `
+            -UseDefaultCredentials `
+            -MaximumRedirection 0 `
+            -TimeoutSec 30 `
+            -OutFile $file `
+            -ErrorAction Stop
+
+        $count++
+        Write-Host "[$count] $relative" -ForegroundColor Green
+
+        if ($file -match '\.html?$') {
+            $content = Get-Content $file -Raw -Encoding UTF8
+
+            $links = [regex]::Matches(
+                $content,
+                '(?i)(?:href|src)\s*=\s*["'']([^"'']+)["'']'
+            )
+
+            foreach ($link in $links) {
+                try {
+                    $href = [System.Net.WebUtility]::HtmlDecode(
+                        $link.Groups[1].Value
+                    )
+
+                    $uri = [Uri]::new([Uri]$url, $href)
+                    $next = $uri.GetLeftPart([UriPartial]::Path)
+
+                    if (
+                        $next.StartsWith($base) -and
+                        $next -match '\.(html?|css|js|json|png|jpg|jpeg|svg|cs|txt|xml|md|pdf)$' -and
+                        -not $seen.Contains($next)
+                    ) {
+                        $queue.Enqueue($next)
+                    }
+                } catch {}
+            }
+        }
+
+        Start-Sleep -Milliseconds 100
+    }
+    catch {
+        Write-Host "ERROR: $url" -ForegroundColor Yellow
+        Add-Content (Join-Path $folder "errors.log") "$url : $_"
+    }
+}
+
+if ($count -gt 0) {
+    Compress-Archive -Path "$folder\*" `
+        -DestinationPath "$folder.zip" -Force
+
+    Write-Host "DONE: $folder.zip" -ForegroundColor Cyan
+    Write-Host "Downloaded: $count"
+} else {
+    Write-Host "No files downloaded." -ForegroundColor Red
+}
