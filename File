@@ -1,0 +1,98 @@
+
+(async () => {
+    const base = new URL("/ClientApp/apiHelp/apiDoc/", location.origin);
+    const queue = [];
+    const seen = new Set();
+    const pages = [];
+    const errors = [];
+
+    function add(path, from = base) {
+        const url = new URL(path, from);
+        url.hash = "";
+        url.search = "";
+
+        if (url.href.startsWith(base.href) &&
+            /\.(html|json)$/i.test(url.pathname) &&
+            !seen.has(url.href)) {
+            seen.add(url.href);
+            queue.push(url.href);
+        }
+    }
+
+    add("toc.json");
+    add("api/toc.json");
+    add("docs/toc.json");
+    add("samples/toc.json");
+
+    function walk(node, from) {
+        if (!node || typeof node !== "object") return;
+
+        if (node.href) add(node.href, from);
+        if (node.topicHref) add(node.topicHref, from);
+
+        if (node.tocHref) {
+            add(node.tocHref.replace(/\.html$/, ".json"), from);
+        }
+
+        if (Array.isArray(node.items)) {
+            node.items.forEach(item => walk(item, from));
+        }
+    }
+
+    while (queue.length) {
+        const url = queue.shift();
+
+        try {
+            const response = await fetch(url, {
+                redirect: "error"
+            });
+
+            if (!response.ok) {
+                throw new Error(response.status);
+            }
+
+            if (url.endsWith(".json")) {
+                walk(await response.json(), url);
+            } else {
+                const html = await response.text();
+                const doc = new DOMParser()
+                    .parseFromString(html, "text/html");
+
+                const article = doc.querySelector("article");
+
+                if (!article) {
+                    throw new Error("Article not found");
+                }
+
+                pages.push({
+                    url,
+                    title: doc.title,
+                    content: article.outerHTML
+                });
+
+                article.querySelectorAll("a[href]")
+                    .forEach(a => add(a.getAttribute("href"), url));
+
+                console.log("Downloaded:", pages.length, doc.title);
+            }
+
+        } catch (e) {
+            errors.push({ url, error: String(e) });
+        }
+
+        await new Promise(r => setTimeout(r, 150));
+    }
+
+    const blob = new Blob(
+        [JSON.stringify({ pages, errors }, null, 2)],
+        { type: "application/json" }
+    );
+
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "IPS10_Documentation.json";
+    a.click();
+
+    console.log("DONE", pages.length, "pages");
+    console.log("Errors:", errors.length);
+})();
