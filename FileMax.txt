@@ -1,0 +1,1 @@
+https://test-ips-app3:8443/ClientApp/apiHelp/apiDoc/samples/Scripts/RenameFile.html
